@@ -5,6 +5,61 @@ All notable changes to DayVault (Memory Palace) will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+<!--
+  Add every user-facing change under [Unreleased] as it lands. The version-bump
+  workflows turn this section into a dated release section and leave an empty
+  [Unreleased] behind; the release workflow uses that section as the GitHub
+  Release notes. See CONTRIBUTING.md → Changelog and releasing.
+-->
+
+## [Unreleased]
+
+### Added
+- **Privacy Vault**: a separate, passcode-protected space for entries, with its
+  own passcode setup and recovery flow.
+- **Vision boards**.
+- **Light and dark themes**: theming is token-driven (`lib/theme/`) and the
+  choice is persisted. The editor, viewer, lock and PIN screens stay dark.
+- **Profile stats**: six stat cards with loading and error states, plus inline
+  display-name editing. Stats refresh when entries change on another screen.
+- **Demo mode**: Profile → DEMO MODE shows a curated sample dataset instead of
+  your own data, without touching it. Also available at build time with
+  `--dart-define=DAYVAULT_MOCK_DATA=true`.
+- **Biometric enrollment** as the last step of PIN setup, and a biometric toggle
+  and recovery-question update in PIN management.
+- "On this day" dismissal is remembered for the rest of the day.
+- CI on every push and pull request: generated-code freshness, `flutter analyze`
+  and the full test suite.
+- Contributor docs, issue and PR templates, code of conduct and security policy.
+
+### Changed
+- **Identity screen restructured**: categories have a colour and icon, items can
+  have a cover image, and ranking drift history is recorded on manual reorder.
+  View state (privacy masking, favourites filter, sort, last open category) is
+  remembered across launches. Privacy masking now hides names and cover images
+  and disables search while active; it is off by default.
+- PIN is a fixed 4 digits across setup, lock, recovery and management screens.
+- Unlock is faster, and the app no longer re-locks on routine window minimise
+  on Windows desktop.
+- Journal entries are stored as plain text through a native storage service;
+  the Privacy Vault separates entries behind a passcode instead. Rows written by
+  the legacy XOR encryption path are migrated once per launch.
+- Security wording in the app now describes what it does ("App Lock",
+  "PIN LOCK ACTIVE") rather than overstating it.
+- Restoring a backup writes all entries in one batch and refreshes every screen.
+- New app icon.
+
+### Fixed
+- The favourite star in the identity category options sheet was inverted.
+
+### Removed
+- Picking images from the device gallery in the entry editor. Entries keep
+  referencing images by asset id, URL or file path; the app never copies them.
+- The experimental on-device AI features, which made the APK too large and
+  caused crashes.
+
+---
+
 ## [1.1.0] - 2026-03-14
 
 ### 🔐 Security Improvements
@@ -187,9 +242,9 @@ permission_handler: ^11.3.0  # Runtime permissions
 
 ---
 
-## [Unreleased]
+## Roadmap
 
-### Planned for 1.2.0
+### Planned
 - ObjectBox compile-time encryption
 - Screenshot prevention (Android FLAG_SECURE)
 - App switcher content hiding

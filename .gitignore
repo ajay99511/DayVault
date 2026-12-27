@@ -64,3 +64,6 @@ analyze_output.txt
 Thumbs.db
 ehthumbs.db
 Desktop.ini
+
+# Play Store snapshot generator: one-shot "re-render everything" flag
+snapshots/.regenerate

@@ -1,0 +1,145 @@
+name: Version bump (pull request)
+
+# Manual only. Same bump as "Version bump (direct to main)", but the change is
+# pushed to a release/vX.Y.Z branch and opened as a pull request against main
+# for you to review and merge.
+#
+# After merging, run the "Release" workflow from main to build the APK and
+# create the vX.Y.Z tag and GitHub Release.
+#
+# One-time repository setting this needs:
+#   Settings → Actions → General → Workflow permissions →
+#   "Allow GitHub Actions to create and approve pull requests".
+#
+# GitHub does not start workflows for a pull request opened with the default
+# GITHUB_TOKEN, so CI will not show on that PR (the same checks already ran in
+# this workflow, and the PR body links to them). If you later make CI a
+# required check on main, add a fine-grained token with Contents and
+# Pull requests read/write as the RELEASE_PR_TOKEN secret: it is used when
+# present, and PRs it opens do run CI.
+
+on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: Which part of X.Y.Z to raise (ignored if version is set)
+        type: choice
+        options: [patch, minor, major]
+        default: patch
+      version:
+        description: Exact version, e.g. 1.2.0 (optional; overrides bump)
+        type: string
+        default: ''
+      allow_empty_changelog:
+        description: Release even if CHANGELOG.md's [Unreleased] section is empty
+        type: boolean
+        default: false
+
+concurrency:
+  group: version-bump
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  preflight:
+    name: Validate inputs
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require main
+        if: github.ref != 'refs/heads/main'
+        run: |
+          echo "::error::Run this workflow from main (picked: ${GITHUB_REF})."
+          exit 1
+
+      - uses: actions/checkout@v4
+
+      - name: Dry-run the bump
+        env:
+          BUMP: ${{ inputs.bump }}
+          VERSION: ${{ inputs.version }}
+          ALLOW_EMPTY: ${{ inputs.allow_empty_changelog }}
+        run: |
+          args=(--bump "$BUMP" --version "$VERSION")
+          if [ "$ALLOW_EMPTY" = true ]; then args+=(--allow-empty); fi
+          python3 .github/scripts/release.py bump --dry-run "${args[@]}"
+
+  verify:
+    name: CI
+    needs: preflight
+    uses: ./.github/workflows/ci.yml
+
+  open-pr:
+    name: Open release PR
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          token: ${{ secrets.RELEASE_PR_TOKEN || github.token }}
+
+      - name: Bump version and roll changelog
+        id: bump
+        env:
+          BUMP: ${{ inputs.bump }}
+          VERSION: ${{ inputs.version }}
+          ALLOW_EMPTY: ${{ inputs.allow_empty_changelog }}
+        run: |
+          args=(--bump "$BUMP" --version "$VERSION")
+          if [ "$ALLOW_EMPTY" = true ]; then args+=(--allow-empty); fi
+          python3 .github/scripts/release.py bump "${args[@]}"
+
+      - name: Push release branch
+        env:
+          VERSION: ${{ steps.bump.outputs.version }}
+          BUILD: ${{ steps.bump.outputs.build }}
+        run: |
+          branch="release/v${VERSION}"
+          if git ls-remote --exit-code --heads origin "$branch" >/dev/null; then
+            echo "::error::Branch ${branch} already exists. Merge or close its PR and delete the branch, then re-run."
+            exit 1
+          fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git switch -c "$branch"
+          git add pubspec.yaml CHANGELOG.md
+          git commit -m "chore(release): v${VERSION}" -m "Build number ${BUILD}. Triggered by @${GITHUB_ACTOR} via ${GITHUB_WORKFLOW}."
+          git push origin "$branch"
+
+      - name: Open pull request
+        id: pr
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_PR_TOKEN || github.token }}
+          VERSION: ${{ steps.bump.outputs.version }}
+          BUILD: ${{ steps.bump.outputs.build }}
+          PREVIOUS: ${{ steps.bump.outputs.previous }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          {
+            echo "Bumps the version from \`${PREVIOUS}\` to **\`${VERSION}+${BUILD}\`** and moves the \`[Unreleased]\` changelog entries into a dated \`[${VERSION}]\` section."
+            echo
+            echo "Analyze and tests passed on \`${GITHUB_SHA::7}\` in [this run](${RUN_URL})."
+            echo
+            echo "After merging, run the **Release** workflow from \`main\` to build the APK and publish \`v${VERSION}\`."
+            echo
+            echo "## Release notes"
+            echo
+            python3 .github/scripts/release.py notes --version "$VERSION"
+          } > pr-body.md
+          url=$(gh pr create --base main --head "release/v${VERSION}" \
+            --title "chore(release): v${VERSION}" --body-file pr-body.md)
+          echo "url=${url}" >> "$GITHUB_OUTPUT"
+
+      - name: Summary
+        env:
+          VERSION: ${{ steps.bump.outputs.version }}
+          URL: ${{ steps.pr.outputs.url }}
+        run: |
+          echo "### Release PR for **${VERSION}** opened: ${URL}" >> "$GITHUB_STEP_SUMMARY"

@@ -1,0 +1,118 @@
+name: Version bump (direct to main)
+
+# Manual only. Bumps `version:` in pubspec.yaml, rolls CHANGELOG.md's
+# [Unreleased] section into a dated release section, and commits the result
+# straight onto main. Use "Version bump (pull request)" instead when you want
+# to review the change before it lands.
+#
+# It does not tag or publish anything: run the "Release" workflow afterwards to
+# build the APK and create the vX.Y.Z tag and GitHub Release.
+
+on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: Which part of X.Y.Z to raise (ignored if version is set)
+        type: choice
+        options: [patch, minor, major]
+        default: patch
+      version:
+        description: Exact version, e.g. 1.2.0 (optional; overrides bump)
+        type: string
+        default: ''
+      allow_empty_changelog:
+        description: Release even if CHANGELOG.md's [Unreleased] section is empty
+        type: boolean
+        default: false
+
+# One version change at a time, shared with the pull-request flavour so the two
+# can't both compute the same next version.
+concurrency:
+  group: version-bump
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  preflight:
+    name: Validate inputs
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require main
+        if: github.ref != 'refs/heads/main'
+        run: |
+          echo "::error::Run this workflow from main (picked: ${GITHUB_REF})."
+          exit 1
+
+      - uses: actions/checkout@v4
+
+      - name: Dry-run the bump
+        # Fails here, in seconds, on a bad version or an empty changelog,
+        # rather than after the full test suite.
+        env:
+          BUMP: ${{ inputs.bump }}
+          VERSION: ${{ inputs.version }}
+          ALLOW_EMPTY: ${{ inputs.allow_empty_changelog }}
+        run: |
+          args=(--bump "$BUMP" --version "$VERSION")
+          if [ "$ALLOW_EMPTY" = true ]; then args+=(--allow-empty); fi
+          python3 .github/scripts/release.py bump --dry-run "${args[@]}"
+
+  verify:
+    name: CI
+    needs: preflight
+    uses: ./.github/workflows/ci.yml
+
+  bump:
+    name: Commit to main
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The commit CI just verified, not whatever main is now. If main has
+          # moved since, the push below is rejected rather than silently
+          # bumping code that was never tested.
+          ref: ${{ github.sha }}
+
+      - name: Bump version and roll changelog
+        id: bump
+        env:
+          BUMP: ${{ inputs.bump }}
+          VERSION: ${{ inputs.version }}
+          ALLOW_EMPTY: ${{ inputs.allow_empty_changelog }}
+        run: |
+          args=(--bump "$BUMP" --version "$VERSION")
+          if [ "$ALLOW_EMPTY" = true ]; then args+=(--allow-empty); fi
+          python3 .github/scripts/release.py bump "${args[@]}"
+
+      - name: Commit and push
+        env:
+          VERSION: ${{ steps.bump.outputs.version }}
+          BUILD: ${{ steps.bump.outputs.build }}
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add pubspec.yaml CHANGELOG.md
+          git commit -m "chore(release): v${VERSION}" -m "Build number ${BUILD}. Triggered by @${GITHUB_ACTOR} via ${GITHUB_WORKFLOW}."
+          if ! git push origin HEAD:refs/heads/main; then
+            echo "::error::main moved while this ran. Re-run the workflow to bump the new head."
+            exit 1
+          fi
+
+      - name: Summary
+        env:
+          VERSION: ${{ steps.bump.outputs.version }}
+          BUILD: ${{ steps.bump.outputs.build }}
+          PREVIOUS: ${{ steps.bump.outputs.previous }}
+        run: |
+          {
+            echo "### Bumped ${PREVIOUS} → **${VERSION}** (build ${BUILD})"
+            echo
+            echo "Committed to \`main\`. Next: run the **Release** workflow to build the APK and publish \`v${VERSION}\`."
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -8,9 +8,14 @@ on:
     branches: ['**']
   pull_request:
     branches: ['**']
+  # Lets the version-bump and release workflows run exactly these checks
+  # before they change main or publish anything.
+  workflow_call:
 
 concurrency:
-  group: ci-${{ github.ref }}
+  # github.workflow is the *caller's* name when this runs via workflow_call,
+  # so a release run never cancels (or is cancelled by) a push run on main.
+  group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:

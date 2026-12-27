@@ -1,0 +1,196 @@
+name: Release
+
+# Manual only. Builds a release APK from the branch you run it on (normally
+# main) and publishes it as a GitHub Release tagged vX.Y.Z, where X.Y.Z is the
+# version already in pubspec.yaml. Run one of the "Version bump" workflows
+# first: this one never changes the version, and refuses to run if vX.Y.Z has
+# already been released.
+#
+# The release notes are CHANGELOG.md's [X.Y.Z] section.
+#
+# Signing
+# -------
+# An APK only installs over an earlier one signed with the same key. Without a
+# key, each run would sign with a throwaway debug key and every release would
+# need an uninstall (and data loss) to update. So this workflow refuses to
+# build without these repository secrets unless you tick allow_debug_signing:
+#
+#   ANDROID_KEYSTORE_BASE64    base64 of your upload keystore (.jks)
+#   ANDROID_KEYSTORE_PASSWORD  keystore password
+#   ANDROID_KEY_ALIAS          key alias
+#   ANDROID_KEY_PASSWORD       key password
+#
+# Create a keystore once and keep it backed up; losing it means users can't
+# update. See CONTRIBUTING.md → Changelog and releasing.
+
+on:
+  workflow_dispatch:
+    inputs:
+      prerelease:
+        description: Mark as a pre-release
+        type: boolean
+        default: false
+      draft:
+        description: Create as a draft (publish it by hand from the Releases page)
+        type: boolean
+        default: false
+      allow_debug_signing:
+        description: Build even without signing secrets (APK can't update an earlier install)
+        type: boolean
+        default: false
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  preflight:
+    name: Check version, notes and signing
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      build: ${{ steps.version.outputs.build }}
+      signed: ${{ steps.signing.outputs.signed }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Read version
+        id: version
+        run: |
+          line=$(grep -E '^version:[[:space:]]*[0-9]+\.[0-9]+\.[0-9]+\+[0-9]+[[:space:]]*$' pubspec.yaml) || {
+            echo "::error::pubspec.yaml has no 'version: X.Y.Z+N' line."; exit 1; }
+          full=$(echo "$line" | awk '{print $2}')
+          echo "version=${full%%+*}" >> "$GITHUB_OUTPUT"
+          echo "build=${full##*+}" >> "$GITHUB_OUTPUT"
+
+      - name: Refuse to re-release
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          if git ls-remote --exit-code --tags origin "refs/tags/v${VERSION}" >/dev/null; then
+            echo "::error::v${VERSION} is already released. Run a Version bump workflow first."
+            exit 1
+          fi
+
+      - name: Check release notes
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: python3 .github/scripts/release.py notes --version "$VERSION" > /dev/null
+
+      - name: Check signing secrets
+        id: signing
+        env:
+          HAS_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' && secrets.ANDROID_KEYSTORE_PASSWORD != '' && secrets.ANDROID_KEY_ALIAS != '' && secrets.ANDROID_KEY_PASSWORD != '' }}
+          ALLOW_DEBUG: ${{ inputs.allow_debug_signing }}
+        run: |
+          if [ "$HAS_KEYSTORE" = true ]; then
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+          elif [ "$ALLOW_DEBUG" = true ]; then
+            echo "::warning::No signing secrets: the APK is signed with a throwaway debug key and cannot update an earlier install."
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::Signing secrets are not set (ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD). Add them, or re-run with allow_debug_signing."
+            exit 1
+          fi
+
+  verify:
+    name: CI
+    needs: preflight
+    uses: ./.github/workflows/ci.yml
+
+  release:
+    name: Build APK and publish
+    needs: [preflight, verify]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.preflight.outputs.version }}
+      BUILD: ${{ needs.preflight.outputs.build }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Resolve dependencies
+        run: flutter pub get
+
+      - name: Install signing key
+        if: needs.preflight.outputs.signed == 'true'
+        # android/app/build.gradle.kts signs release builds with this key when
+        # android/key.properties exists. Both files are gitignored and live only
+        # on this runner.
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          echo "$KEYSTORE_BASE64" | base64 --decode > android/app/upload-keystore.jks
+          {
+            echo "storeFile=upload-keystore.jks"
+            echo "storePassword=${KEYSTORE_PASSWORD}"
+            echo "keyAlias=${KEY_ALIAS}"
+            echo "keyPassword=${KEY_PASSWORD}"
+          } > android/key.properties
+
+      - name: Build APK
+        run: flutter build apk --release
+
+      - name: Collect artifacts
+        run: |
+          mkdir dist
+          cp build/app/outputs/flutter-apk/app-release.apk "dist/dayvault-v${VERSION}.apk"
+          (cd dist && sha256sum "dayvault-v${VERSION}.apk" > "dayvault-v${VERSION}.apk.sha256")
+          ls -l dist
+
+      - name: Keep APK as a run artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: dayvault-v${{ env.VERSION }}
+          path: dist/
+          retention-days: 30
+
+      - name: Write release notes
+        env:
+          SIGNED: ${{ needs.preflight.outputs.signed }}
+        run: |
+          {
+            python3 .github/scripts/release.py notes --version "$VERSION"
+            echo
+            echo "---"
+            echo
+            echo "**Android:** download \`dayvault-v${VERSION}.apk\` below (version ${VERSION}, build ${BUILD}). Verify it against the \`.sha256\` file."
+            if [ "$SIGNED" != true ]; then
+              echo
+              echo "> [!WARNING]"
+              echo "> This APK is signed with a temporary debug key. It cannot be installed over an earlier DayVault build; uninstalling first deletes your journal unless you back it up."
+            fi
+          } > release-notes.md
+
+      - name: Create tag and GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PRERELEASE: ${{ inputs.prerelease }}
+          DRAFT: ${{ inputs.draft }}
+        run: |
+          args=(--target "$GITHUB_SHA" --title "DayVault v${VERSION}" --notes-file release-notes.md)
+          if [ "$PRERELEASE" = true ]; then args+=(--prerelease); fi
+          if [ "$DRAFT" = true ]; then args+=(--draft); fi
+          gh release create "v${VERSION}" "${args[@]}" dist/*
+          echo "### Released **v${VERSION}** (build ${BUILD})" >> "$GITHUB_STEP_SUMMARY"

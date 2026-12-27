@@ -89,6 +89,62 @@ and don't reformat files you aren't otherwise touching.
 tests for their main states. A bug fix should come with a test that fails
 without it.
 
+## Changelog and releasing
+
+**Every user-facing change goes under `## [Unreleased]` in
+[`CHANGELOG.md`](CHANGELOG.md)**, in the same pull request, grouped as Added /
+Changed / Fixed / Removed. The release tooling builds the release notes from
+that section, and refuses to cut a release when it's empty unless you say so.
+
+Releases are cut by hand from the **Actions** tab, all from `main`:
+
+1. **Bump the version** with one of:
+   - **Version bump (pull request)**: opens a `release/vX.Y.Z` pull request
+     for you to review and merge.
+   - **Version bump (direct to main)**: commits the same change straight to
+     `main`.
+
+   Both take a `bump` (patch / minor / major) or an exact `version`, run the
+   full CI checks first, raise `version:` in `pubspec.yaml` (the build number
+   after `+` always goes up by one, as app stores require), and move the
+   `[Unreleased]` entries into a dated `[X.Y.Z]` section.
+2. **Release**: builds a signed APK from the branch you run it on, then
+   creates the `vX.Y.Z` tag and a GitHub Release with the APK, its SHA-256 and
+   the changelog section as notes. It refuses to run if `vX.Y.Z` already exists.
+
+The version logic is in
+[`.github/scripts/release.py`](.github/scripts/release.py); to try it without
+writing anything, run
+`python .github/scripts/release.py bump --bump minor --dry-run`.
+
+### One-time setup
+
+- **Release PRs:** Settings → Actions → General → Workflow permissions →
+  enable *Allow GitHub Actions to create and approve pull requests*. PRs opened
+  with the default token don't trigger CI (the checks already ran in the bump
+  workflow). To get CI on them, for example if CI becomes a required check, add
+  a fine-grained token with *Contents* and *Pull requests* read/write as the
+  `RELEASE_PR_TOKEN` secret.
+- **Branch protection:** if you require pull requests on `main`, the direct
+  bump workflow can only push if GitHub Actions is allowed to bypass that rule.
+- **APK signing:** Android only installs an update signed with the same key as
+  the installed app, so create one upload key and keep it for good:
+
+  ```bash
+  keytool -genkey -v -keystore upload-keystore.jks -keyalg RSA \
+    -keysize 2048 -validity 10000 -alias upload
+  base64 -w0 upload-keystore.jks   # value for ANDROID_KEYSTORE_BASE64
+  ```
+
+  Add the repository secrets `ANDROID_KEYSTORE_BASE64`,
+  `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` and `ANDROID_KEY_PASSWORD`,
+  and back up the `.jks` somewhere safe: if you lose it, existing installs can't
+  be updated. Without these secrets the Release workflow stops, unless you tick
+  *allow_debug_signing*. To sign locally, put the same four values in
+  `android/key.properties` (`storeFile`, `storePassword`, `keyAlias`,
+  `keyPassword`; gitignored). Without that file, local release builds use the
+  debug key.
+
 ## Project rules
 
 These are specific to DayVault. Each one exists because getting it wrong has
